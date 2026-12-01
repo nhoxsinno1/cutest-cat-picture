@@ -27,6 +27,8 @@ const MAX_SIDE = 1024;
 // A JPEG starts with SOI (FF D8) and ends with EOI (FF D9); its dimensions live
 // in the first Start Of Frame segment (SOF0 C0 or SOF2 C2): after the marker and
 // its length come 1 byte of precision, then height (2 bytes) and width (2 bytes).
+// Any number of 0xFF bytes before a marker code are fill and carry no meaning,
+// so they are skipped; a 0xFF 0x00 pair is an escaped data byte, never a marker.
 function jpegDimensions(bytes: Buffer): { width: number; height: number } {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
     throw new Error('assets/cat.jpg is not a JPEG (no SOI marker)');
@@ -35,18 +37,25 @@ function jpegDimensions(bytes: Buffer): { width: number; height: number } {
     throw new Error('assets/cat.jpg is not a whole JPEG (no EOI marker)');
   }
   let i = 2;
-  while (i + 9 < bytes.length) {
+  while (i < bytes.length) {
     if (bytes[i] !== 0xff) throw new Error('assets/cat.jpg: bad marker at offset ' + i);
-    const marker = bytes[i + 1];
+    let j = i + 1;
+    while (j < bytes.length && bytes[j] === 0xff) j += 1;
+    if (j >= bytes.length) throw new Error('assets/cat.jpg: truncated marker');
+    const marker = bytes[j];
+    if (marker === 0x00) throw new Error('assets/cat.jpg: escaped 0xFF byte where a marker was expected');
+    if (marker === 0xd9) throw new Error('assets/cat.jpg: reached EOI with no SOF segment');
     if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      i += 2;
+      i = j + 1;
       continue;
     }
-    const length = bytes.readUInt16BE(i + 2);
+    if (j + 9 > bytes.length) throw new Error('assets/cat.jpg: truncated segment at offset ' + i);
+    const length = bytes.readUInt16BE(j + 1);
+    if (length < 2) throw new Error('assets/cat.jpg: bad segment length at offset ' + i);
     if (marker === 0xc0 || marker === 0xc2) {
-      return { height: bytes.readUInt16BE(i + 5), width: bytes.readUInt16BE(i + 7) };
+      return { height: bytes.readUInt16BE(j + 4), width: bytes.readUInt16BE(j + 6) };
     }
-    i += 2 + length;
+    i = j + 1 + length;
   }
   throw new Error('assets/cat.jpg: no SOF segment found');
 }
